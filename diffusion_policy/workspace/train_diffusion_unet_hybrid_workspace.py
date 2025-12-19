@@ -293,86 +293,91 @@ class TrainDiffusionUnetHybridWorkspace(BaseWorkspace):
                             val_vae_recon_mean = torch.mean(torch.tensor(val_vae_recon_losses)).item()
                             step_log['val_vae_recon_loss'] = val_vae_recon_mean
 
-                # run diffusion sampling on a training batch
-                if (self.epoch % cfg.training.sample_every) == 0:
-                    with torch.no_grad():
-                        # sample trajectory from training set, and evaluate difference
-                        batch = dict_apply(train_sampling_batch, lambda x: x.to(device, non_blocking=True))
-                        obs_dict = batch['obs']
-                        gt_action = batch['action']
+                # TODO
+                current_mode = cfg.policy.get('training_mode', 'joint')
+                if current_mode != 'vae':
+                    # run diffusion sampling on a training batch
+                    if (self.epoch % cfg.training.sample_every) == 0:
+                        with torch.no_grad():
+                            # sample trajectory from training set, and evaluate difference
+                            batch = dict_apply(train_sampling_batch, lambda x: x.to(device, non_blocking=True))
+                            obs_dict = batch['obs']
+                            gt_action = batch['action']
+                            
+                            result = policy.predict_action(obs_dict)
+                            pred_action = result['action_pred']
+                            mse = torch.nn.functional.mse_loss(pred_action, gt_action)
+                            step_log['train_action_mse_error'] = mse.item()
+                            del batch
+                            del obs_dict
+                            del gt_action
+                            del result
+                            del pred_action
+                            del mse
+                    
+                    # checkpoint
+                    if (self.epoch % cfg.training.checkpoint_every) == 0:
+                        # checkpointing
+                        if cfg.checkpoint.save_last_ckpt:
+                            self.save_checkpoint()
+                        if cfg.checkpoint.save_last_snapshot:
+                            self.save_snapshot()
+
+                        # sanitize metric names
+                        metric_dict = dict()
+                        for key, value in step_log.items():
+                            new_key = key.replace('/', '_')
+                            metric_dict[new_key] = value
                         
-                        result = policy.predict_action(obs_dict)
-                        pred_action = result['action_pred']
-                        mse = torch.nn.functional.mse_loss(pred_action, gt_action)
-                        step_log['train_action_mse_error'] = mse.item()
-                        del batch
-                        del obs_dict
-                        del gt_action
-                        del result
-                        del pred_action
-                        del mse
+                        # We can't copy the last checkpoint here
+                        # since save_checkpoint uses threads.
+                        # therefore at this point the file might have been empty!
+                        topk_ckpt_path = topk_manager.get_ckpt_path(metric_dict)
+
+                        if topk_ckpt_path is not None:
+                            self.save_checkpoint(path=topk_ckpt_path)
                 
-                # checkpoint
-                if (self.epoch % cfg.training.checkpoint_every) == 0:
-                    # checkpointing
-                    if cfg.checkpoint.save_last_ckpt:
-                        self.save_checkpoint()
-                    if cfg.checkpoint.save_last_snapshot:
-                        self.save_snapshot()
 
-                    # sanitize metric names
-                    metric_dict = dict()
-                    for key, value in step_log.items():
-                        new_key = key.replace('/', '_')
-                        metric_dict[new_key] = value
-                    
-                    # We can't copy the last checkpoint here
-                    # since save_checkpoint uses threads.
-                    # therefore at this point the file might have been empty!
-                    topk_ckpt_path = topk_manager.get_ckpt_path(metric_dict)
 
-                    if topk_ckpt_path is not None:
-                        self.save_checkpoint(path=topk_ckpt_path)
+
+                # ========= 【核心修改：添加 VAE 保存逻辑】 ==========
+                # 这段代码放在 eval 结束后，利用刚刚算出来的 step_log
                 
-
-
-
-                    # ========= 【核心修改：添加 VAE 保存逻辑】 ==========
-                    # 这段代码放在 eval 结束后，利用刚刚算出来的 step_log
+                # 获取当前模式
+                # current_mode = cfg.policy.get('training_mode', 'joint')
+                
+                if current_mode == 'vae':
+                    # 从日志里取刚刚算出来的重构误差
+                    current_recon = step_log.get('val_vae_recon_loss', float('inf'))
                     
-                    # 获取当前模式
-                    current_mode = cfg.policy.get('training_mode', 'joint')
+                    # 初始化 best_vae_loss (如果是第一次运行)
+                    if not hasattr(self, 'best_vae_loss'):
+                        self.best_vae_loss = float('inf')
                     
-                    if current_mode == 'vae':
-                        # 从日志里取刚刚算出来的重构误差
-                        current_recon = step_log.get('val_vae_recon_loss', float('inf'))
+                    # 如果创新高（其实是创新低），就保存
+                    if current_recon < self.best_vae_loss:
+                        self.best_vae_loss = current_recon
                         
-                        # 初始化 best_vae_loss (如果是第一次运行)
-                        if not hasattr(self, 'best_vae_loss'):
-                            self.best_vae_loss = float('inf')
+                        # 保存路径: output_dir/checkpoints/best_vae.pth
+                        save_path = os.path.join(self.output_dir, 'checkpoints', 'best_vae.pth')
                         
-                        # 如果创新高（其实是创新低），就保存
-                        if current_recon < self.best_vae_loss:
-                            self.best_vae_loss = current_recon
-                            
-                            # 保存路径: output_dir/checkpoints/best_vae.pth
-                            save_path = os.path.join(self.output_dir, 'checkpoints', 'best_vae.pth')
-                            
-                            print(f"🔥 [Epoch {self.epoch}] VAE Recon Loss 降至 {current_recon:.6f}! 保存模型 -> {save_path}")
-                            
-                            # 确保 checkpoints 文件夹存在
-                            os.makedirs(os.path.dirname(save_path), exist_ok=True)
-                            
-                            # 只保存 VAE 的参数！
-                            # 注意：如果是 EMA 模式，可能想保存 self.ema_model.vae
-                            save_model = self.ema_model.vae if cfg.training.use_ema else self.model.vae
-                            torch.save(save_model.state_dict(), save_path)
+                        print(f"🔥 [Epoch {self.epoch}] VAE Recon Loss 降至 {current_recon:.6f}! 保存模型 -> {save_path}")
+                        
+                        # 确保 checkpoints 文件夹存在
+                        os.makedirs(os.path.dirname(save_path), exist_ok=True)
+                        
+                        # 只保存 VAE 的参数！
+                        # 注意：如果是 EMA 模式，可能想保存 self.ema_model.vae
+                        save_model = self.ema_model.vae if cfg.training.use_ema else self.model.vae
+                        torch.save(save_model.state_dict(), save_path)
 
 
 
-
-                # ========= eval end for this epoch ==========
-                policy.train()
+                # TODO
+                current_mode = cfg.policy.get('training_mode', 'joint')
+                if current_mode != 'vae':
+                    # ========= eval end for this epoch ==========
+                    policy.train()
 
                 # end of epoch
                 # log of last step is combined with validation and rollout

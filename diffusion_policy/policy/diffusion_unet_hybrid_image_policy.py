@@ -86,7 +86,7 @@ class DiffusionUnetHybridImagePolicy(BaseImagePolicy):
             
             # --- 新增 LDM 参数 ---
             latent_dim=16,          # 潜空间维度
-            vae_kl_weight=0.0001,   # KL 散度权重
+            vae_kl_weight=0.00001,   # KL 散度权重
             # --------------------
             training_mode = 'joint',
             
