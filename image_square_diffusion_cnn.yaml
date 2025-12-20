@@ -56,7 +56,7 @@ policy:
   _target_: diffusion_policy.policy.diffusion_unet_hybrid_image_policy.DiffusionUnetHybridImagePolicy
 
   # TODO
-  training_mode: vae
+  training_mode: diffusion
 
   cond_predict_scale: true
   crop_shape:
@@ -254,6 +254,10 @@ task:
   task_name: square
 task_name: square_image
 training:
+
+  # TODO
+  pretrained_vae_path: data/vae_models/vae_square_16_1e-6.pth
+
   checkpoint_every: 50
   debug: false
   device: cuda:0

@@ -86,7 +86,7 @@ class DiffusionUnetHybridImagePolicy(BaseImagePolicy):
             
             # --- 新增 LDM 参数 ---
             latent_dim=16,          # 潜空间维度
-            vae_kl_weight=0.00001,   # KL 散度权重
+            vae_kl_weight=0.000001,   # KL 散度权重
             # --------------------
             training_mode = 'joint',
             
@@ -399,7 +399,7 @@ class DiffusionUnetHybridImagePolicy(BaseImagePolicy):
                 
             # 4. Diffusion Process
             noise = torch.randn(latents.shape, device=latents.device)
-            timesteps = torch.randint(0, self.noise_pred_model.config.num_train_timesteps, (B,), device=latents.device).long()
+            timesteps = torch.randint(0, self.noise_scheduler.config.num_train_timesteps, (B,), device=latents.device).long()
             
             noisy_latents = self.noise_scheduler.add_noise(latents, noise, timesteps)
             

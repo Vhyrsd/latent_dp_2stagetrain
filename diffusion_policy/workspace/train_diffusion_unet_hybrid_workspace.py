@@ -67,7 +67,8 @@ class TrainDiffusionUnetHybridWorkspace(BaseWorkspace):
             vae_path = cfg.training.get('pretrained_vae_path', None)
             if vae_path is not None and os.path.exists(vae_path):
                 print(f"Loading Pretrained VAE from: {vae_path}")
-                vae_state_dict = torch.load(vae_path, map_location=self.device)
+                device = torch.device(cfg.training.device)
+                vae_state_dict = torch.load(vae_path, map_location=device)
                 self.model.vae.load_state_dict(vae_state_dict)
             else:
                 raise ValueError(f"Stage 2 需要提供有效的 pretrained_vae_path! 当前路径: {vae_path}")
@@ -296,6 +297,37 @@ class TrainDiffusionUnetHybridWorkspace(BaseWorkspace):
                 # TODO
                 current_mode = cfg.policy.get('training_mode', 'joint')
                 if current_mode != 'vae':
+
+                    # TODO
+                    policy = self.model
+                    if cfg.training.use_ema:
+                        policy = self.ema_model
+                    policy.eval()
+
+                    # run rollout
+                    if (self.epoch % cfg.training.rollout_every) == 0:
+                        runner_log = env_runner.run(policy)
+                        # log all
+                        step_log.update(runner_log)
+
+                    # run validation
+                    if (self.epoch % cfg.training.val_every) == 0:
+                        with torch.no_grad():
+                            val_losses = list()
+                            with tqdm.tqdm(val_dataloader, desc=f"Validation epoch {self.epoch}", 
+                                    leave=False, mininterval=cfg.training.tqdm_interval_sec) as tepoch:
+                                for batch_idx, batch in enumerate(tepoch):
+                                    batch = dict_apply(batch, lambda x: x.to(device, non_blocking=True))
+                                    loss = self.model.compute_loss(batch)[0]
+                                    val_losses.append(loss)
+                                    if (cfg.training.max_val_steps is not None) \
+                                        and batch_idx >= (cfg.training.max_val_steps-1):
+                                        break
+                            if len(val_losses) > 0:
+                                val_loss = torch.mean(torch.tensor(val_losses)).item()
+                                # log epoch average validation loss
+                                step_log['val_loss'] = val_loss
+
                     # run diffusion sampling on a training batch
                     if (self.epoch % cfg.training.sample_every) == 0:
                         with torch.no_grad():
@@ -336,7 +368,9 @@ class TrainDiffusionUnetHybridWorkspace(BaseWorkspace):
 
                         if topk_ckpt_path is not None:
                             self.save_checkpoint(path=topk_ckpt_path)
-                
+                    
+                    # ========= eval end for this epoch ==========
+                    policy.train()
 
 
 
@@ -374,10 +408,10 @@ class TrainDiffusionUnetHybridWorkspace(BaseWorkspace):
 
 
                 # TODO
-                current_mode = cfg.policy.get('training_mode', 'joint')
-                if current_mode != 'vae':
-                    # ========= eval end for this epoch ==========
-                    policy.train()
+                # current_mode = cfg.policy.get('training_mode', 'joint')
+                # if current_mode != 'vae':
+                #     # ========= eval end for this epoch ==========
+                #     policy.train()
 
                 # end of epoch
                 # log of last step is combined with validation and rollout
